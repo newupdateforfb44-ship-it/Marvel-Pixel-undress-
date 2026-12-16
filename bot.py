@@ -26,20 +26,23 @@ WEBHOOK_URL = os.getenv("WEBHOOK_URL")
 HOST = os.getenv("HOST", "0.0.0.0")
 PORT = int(os.getenv("PORT", 8080))
 
-# Upstash Redis Config
-REDIS_URL = os.getenv("UPSTASH_REDIS_REST_URL")
-REDIS_TOKEN = os.getenv("UPSTASH_REDIS_REST_TOKEN")
+# Redis (Upstash connection string, starts with rediss://)
+REDIS_URL = os.getenv("REDIS_URL", "")
 
 # Setup Logging
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
+if not REDIS_URL.startswith(("redis://", "rediss://")):
+    raise SystemExit(
+        "REDIS_URL is missing or invalid. Set it to the Upstash Redis "
+        "connection string (rediss://...), not the REST URL."
+    )
+
 # Initialize Redis
 redis_client = aioredis.from_url(
     REDIS_URL,
-    password=REDIS_TOKEN,
     decode_responses=True,
-    encoding="utf-8"
 )
 
 # --- API Helper ---
