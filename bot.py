@@ -484,7 +484,7 @@ if __name__ == "__main__":
     bot = Bot(token=BOT_TOKEN)
     
     # Use websockets for aiohttp in aiogram
-    from aiogram.webhooks.aiohttp_server import SimpleRequestHandler, setup_application
+    from aiogram.webhook.aiohttp_server import SimpleRequestHandler, setup_application
     
     app = SimpleRequestHandler(dispatcher=dp, bot=bot).handle
     setup_application(app, dp, bot=bot)
