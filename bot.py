@@ -470,11 +470,10 @@ async def settings(callback: CallbackQuery):
 # --- Webhook Setup ---
 
 # FIX: The dispatcher must be passed to the startup event handler
-async def on_startup(dp):
+async def on_startup(dispatcher):
     await init_db()
     # Register webhook
-    await dp.webhook.start(bot, WEBHOOK_URL.lstrip('/'))
-
+    await dispatcher.webhook.start(bot, WEBHOOK_URL.lstrip('/'))
 async def on_shutdown(dp):
     await redis_client.close()
 
