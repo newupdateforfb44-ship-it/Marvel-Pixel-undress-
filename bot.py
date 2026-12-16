@@ -469,13 +469,15 @@ async def settings(callback: CallbackQuery):
 
 # --- Webhook Setup ---
 
-# FIX: The dispatcher must be passed to the startup event handler
-async def on_startup(dispatcher):
+async def on_startup(dp):
     await init_db()
-    # Register webhook
-    await dispatcher.webhook.start(bot, WEBHOOK_URL.lstrip('/'))
+    await bot.set_webhook(url=WEBHOOK_URL.lstrip('/'))
+    logger.info(f"✅ Webhook registered at: {WEBHOOK_URL}")
+
 async def on_shutdown(dp):
     await redis_client.close()
+    await bot.delete_webhook()
+    logger.info("🛑 Bot disconnected from webhook.")
 
 if __name__ == "__main__":
     dp.startup.register(on_startup)
@@ -483,7 +485,6 @@ if __name__ == "__main__":
 
     bot = Bot(token=BOT_TOKEN)
 
-    # Use websockets for aiohttp in aiogram
     app = web.Application()
     SimpleRequestHandler(dispatcher=dp, bot=bot).register(app, path=WEBHOOK_PATH)
     setup_application(app, dp, bot=bot)
