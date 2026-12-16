@@ -1,15 +1,19 @@
 import os
+import os
 import io
+import asyncio
 import random
 import string
 import logging
 from datetime import datetime
 from pathlib import Path
 
+from aiohttp import web
 from aiogram import Bot, Dispatcher, F, Router, types
 from aiogram.filters import Command
 from aiogram.types import Message, CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup
 from aiogram.utils.keyboard import InlineKeyboardBuilder
+from aiogram.webhook.aiohttp_server import SimpleRequestHandler, setup_application
 from dotenv import load_dotenv
 import aiohttp
 import redis.asyncio as aioredis
@@ -23,8 +27,9 @@ API_KEY = os.getenv("API_KEY")
 ADMIN_ID = int(os.getenv("ADMIN_ID"))
 API_BASE_URL = os.getenv("API_BASE_URL", "https://api.notrack.ai/api/v1/photos/undress")
 WEBHOOK_URL = os.getenv("WEBHOOK_URL")
+WEBHOOK_PATH = "/webhook"
 HOST = os.getenv("HOST", "0.0.0.0")
-PORT = int(os.getenv("PORT", 8080))
+PORT = int(os.getenv("PORT", 10000))
 
 # Redis (Upstash connection string, starts with rediss://)
 REDIS_URL = os.getenv("REDIS_URL", "")
