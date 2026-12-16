@@ -1,4 +1,3 @@
-import asyncio
 import os
 import io
 import random
@@ -7,11 +6,14 @@ import logging
 from datetime import datetime
 from pathlib import Path
 
-# Import correct aiogram 3.x modules
+# Aiogram 3.x Imports
 from aiogram import Bot, Dispatcher, F, Router, types
 from aiogram.filters import Command
 from aiogram.types import Message, CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup
 from aiogram.utils.keyboard import InlineKeyboardBuilder
+from aiogram.fsm.storage.redis import RedisStorage, DefaultKeyBuilder
+from aiogram.fsm.context import FSMContext
+from aiogram.fsm.state import State, StatesGroup
 from dotenv import load_dotenv
 import aiohttp
 import redis.asyncio as aioredis
@@ -25,11 +27,6 @@ API_KEY = os.getenv("API_KEY")
 ADMIN_ID = int(os.getenv("ADMIN_ID"))
 API_BASE_URL = os.getenv("API_BASE_URL", "https://api.notrack.ai/api/v1/photos/undress")
 WEBHOOK_URL = os.getenv("WEBHOOK_URL")
-WEBHOOK_PATH = "/webhook"
-HOST = os.getenv("HOST", "0.0.0.0")
-PORT = int(os.getenv("PORT", 10000))
-
-# Redis (Upstash connection string, starts with rediss://)
 REDIS_URL = os.getenv("REDIS_URL", "")
 
 # Setup Logging
@@ -42,7 +39,7 @@ if not REDIS_URL.startswith(("redis://", "rediss://")):
         "connection string (rediss://...), not the REST URL."
     )
 
-# Initialize Redis
+# Initialize Redis Client
 redis_client = aioredis.from_url(
     REDIS_URL,
     decode_responses=True,
@@ -52,10 +49,10 @@ redis_client = aioredis.from_url(
 
 async def call_undress_api(photo_bytes: bytes, age=None, breast_size=None, body_type=None, butt_size=None, cloth=None, post_gen=None):
     url = f"{API_BASE_URL}"
-
+    
     data = aiohttp.FormData()
     data.add_field('photo', photo_bytes, filename='input.jpg', content_type='image/jpeg')
-
+    
     if age: data.add_field('age', str(age))
     if breast_size: data.add_field('breast_size', str(breast_size))
     if body_type: data.add_field('body_type', str(body_type))
@@ -88,7 +85,6 @@ def get_activation_code_key(code):
     return f"code:{code}"
 
 async def init_db():
-    # Check if Redis is connected
     try:
         await redis_client.ping()
         logger.info("Connected to Upstash Redis")
@@ -106,7 +102,6 @@ async def create_user(user_id, username):
             "activation_code": "",
             "registered_at": now
         })
-        # Add to set of all users for stats
         await redis_client.sadd("all_users", user_id)
 
 async def get_user(user_id):
@@ -114,7 +109,6 @@ async def get_user(user_id):
     user_data = await redis_client.hgetall(user_key)
     if not user_data:
         return None
-    # Convert types
     user_data['credits'] = int(user_data.get('credits', 0))
     return user_data
 
@@ -127,7 +121,6 @@ async def generate_activation_code(credits, generated_by):
         suffix = ''.join(random.choices(string.ascii_uppercase + string.digits, k=11))
         code = f"MVP-{suffix}"
         code_key = get_activation_code_key(code)
-        # Check if code exists
         if not await redis_client.exists(code_key):
             await redis_client.hset(code_key, mapping={
                 "credits": credits,
@@ -136,7 +129,6 @@ async def generate_activation_code(credits, generated_by):
                 "generated_by": generated_by,
                 "generated_at": datetime.now().isoformat()
             })
-            # Add to set of all codes
             await redis_client.sadd("all_codes", code)
             return code
     return None
@@ -151,16 +143,15 @@ async def redeem_code(user_id, code):
     if code_data.get('used_by'):
         return False, "Code already used"
 
-    # Redeem
     credits_to_add = int(code_data.get('credits', 0))
     await update_credits(user_id, credits_to_add)
 
-    # Mark code as used
     await redis_client.hset(code_key, mapping={
         "used_by": user_id,
         "used_at": datetime.now().isoformat()
     })
 
+    await redis_client.incr("stats:used_codes")
     return True, f"Added {credits_to_add} credits"
 
 async def check_code_status(code):
@@ -168,9 +159,19 @@ async def check_code_status(code):
     code_data = await redis_client.hgetall(code_key)
     if not code_data:
         return None
-
     code_data['credits'] = int(code_data.get('credits', 0))
     return code_data
+
+# --- FSM States ---
+
+class RedeemState(StatesGroup):
+    waiting_for_code = State()
+
+class GenCreditState(StatesGroup):
+    waiting_for_credits = State()
+
+class CheckCodeState(StatesGroup):
+    waiting_for_code = State()
 
 # --- Handlers ---
 
@@ -237,24 +238,26 @@ async def cmd_profile(callback: CallbackQuery):
     if not user:
         await callback.answer("User not found.")
         return
-
+        
     reg_date = user['registered_at'][:19] if user.get('registered_at') else "N/A"
-
+    
     profile_text = (
         f"👤 **Profile Information**\n\n"
         f"ID: `{user_id}`\n"
         f"Credits: **{user['credits']}**\n"
         f"Registered: {reg_date}\n"
-        f"Activation Code: `{user['activation_code'] or 'None'}`"
+        f"Activation Code: `{user.get('activation_code', 'None')}`"
     )
     await callback.message.edit_text(profile_text, parse_mode="Markdown", reply_markup=get_main_menu_keyboard(user['credits']))
     await callback.answer()
 
 @router.callback_query(F.data == "start_undress")
 async def prompt_send_photo(callback: CallbackQuery):
+    # For simplicity, we'll just tell the user to send a photo.
+    # The generic photo handler below will catch it.
     keyboard = InlineKeyboardBuilder()
     keyboard.button(text="Cancel", callback_data="cancel_undress")
-
+    
     await callback.message.edit_text(
         "📸 Please send me the photo you want to undress.\n\n"
         "You can also add customization options:\n"
@@ -266,38 +269,41 @@ async def prompt_send_photo(callback: CallbackQuery):
     )
     await callback.answer()
 
-# Global state for temporary user actions
-user_states = {}
+@router.callback_query(F.data == "cancel_undress")
+async def cancel_undress(callback: CallbackQuery):
+    user_id = callback.from_user.id
+    user = await get_user(user_id)
+    credits = user['credits'] if user else 0
+    await callback.message.edit_text("Cancelled.", reply_markup=get_main_menu_keyboard(credits))
+    await callback.answer()
 
 @router.message(F.photo)
 async def process_photo(message: Message):
     user_id = message.from_user.id
-
-    # Get user credits
+    
     user = await get_user(user_id)
     if not user:
         await message.answer("Please start with /start first.")
         return
-
+        
     if user['credits'] < 2:
         await message.answer("❌ Not enough credits! Please recharge.")
         return
 
-    # Deduct credits
+    new_credits = user['credits'] - 2
     await update_credits(user_id, -2)
-
-    # Download photo
+    
     file = await message.photo[-1].get_file()
     photo_bytes = await file.download_as_bytearray()
-
+    
     try:
         await message.answer("⏳ Processing... This may take up to 60 seconds.")
-
+        
         result_image = await call_undress_api(photo_bytes)
-
+        
         document = types.InputFile(io.BytesIO(result_image))
         await message.answer_document(document=document, caption="✅ Here is your result!")
-
+        
     except Exception as e:
         logger.error(f"Error processing photo: {e}")
         await message.answer(f"❌ Error: {str(e)}")
@@ -311,7 +317,7 @@ async def prompt_recharge(callback: CallbackQuery):
     builder.button(text="🔑 Redeem Code", callback_data="redeem_code_start")
     builder.button(text="🔙 Back", callback_data="back_to_menu")
     builder.adjust(1, 2)
-
+    
     await callback.message.edit_text(
         "💎 Recharge Center\n\n"
         "You can buy credits using an Activation Code.\n"
@@ -343,52 +349,44 @@ async def prompt_redeem(callback: CallbackQuery):
         "Reply with the code.",
         reply_markup=InlineKeyboardBuilder().button(text="Cancel", callback_data="back_to_menu").as_markup()
     )
-    user_states[callback.from_user.id] = {'state': 'redeeming'}
     await callback.answer()
+    # Use FSM to store state
+    await callback.from_user.set_state(RedeemState.waiting_for_code)
 
-@router.message(F.text)
-async def process_redeem(message: Message):
+@router.message(RedeemState.waiting_for_code)
+async def process_redeem(message: Message, state: FSMContext):
     user_id = message.from_user.id
-
-    if user_states.get(user_id, {}).get('state') == 'redeeming':
-        code = message.text.strip()
-
-        if not code.startswith("MVP-") or len(code) != 14:
-            await message.answer("❌ Invalid Code Format. Must be MVP- followed by 11 characters.")
-            return
-
-        success, msg = await redeem_code(user_id, code)
-
-        if not success:
-            await message.answer(f"❌ {msg}")
-            user_states.pop(user_id, None)
-            return
-
+    code = message.text.strip()
+    
+    if not code.startswith("MVP-") or len(code) != 14:
+        await message.answer("❌ Invalid Code Format. Must be MVP- followed by 11 characters.")
+        await state.clear()
+        return
+            
+    success, msg = await redeem_code(user_id, code)
+    
+    if success:
         await message.answer(f"✅ Success! {msg}", parse_mode="Markdown")
-        user_states.pop(user_id, None)
-
-        user = await get_user(user_id)
-        await message.answer(reply_markup=get_main_menu_keyboard(user['credits']))
+    else:
+        await message.answer(f"❌ {msg}")
+        
+    await state.clear()
+    
+    user = await get_user(user_id)
+    await message.answer(reply_markup=get_main_menu_keyboard(user['credits']))
 
 @router.callback_query(F.data == "admin_stats")
 async def admin_stats(callback: CallbackQuery):
     total_users = await redis_client.scard("all_users")
     total_codes = await redis_client.scard("all_codes")
-
-    # Count used codes
-    used_codes_count = 0
-    # Note: For large datasets, counting used codes in Redis might be slow.
-    # For a bot, this is usually fine. If it gets huge, consider a separate counter key.
-    # Here we assume the dataset is manageable.
-    # A better way is to keep a counter key: INCRBY used_codes_counter 1 when redeemed.
-    # Let's implement that for efficiency.
-
+    used_codes = await redis_client.get("stats:used_codes") or 0
+    
     stats = (
         f"📊 **Admin Statistics**\n\n"
         f"Total Users: {total_users}\n"
         f"Total Codes Generated: {total_codes}\n"
-        f"Codes Used: {await redis_client.get('stats:used_codes') or 0}\n"
-        f"Remaining Codes: {total_codes - (await redis_client.get('stats:used_codes') or 0)}"
+        f"Codes Used: {used_codes}\n"
+        f"Remaining Codes: {total_codes - used_codes}"
     )
     await callback.message.edit_text(stats, parse_mode="Markdown", reply_markup=get_admin_panel_keyboard())
     await callback.answer()
@@ -400,24 +398,23 @@ async def gen_code_start(callback: CallbackQuery):
         "Enter amount of credits this code will give:",
         reply_markup=InlineKeyboardBuilder().button(text="Cancel", callback_data="back_to_menu").as_markup()
     )
-    user_states[callback.from_user.id] = {'state': 'gen_credit_input'}
+    await callback.from_user.set_state(GenCreditState.waiting_for_credits)
     await callback.answer()
 
-@router.message(F.text)
-async def process_gen_code(message: Message):
+@router.message(GenCreditState.waiting_for_credits)
+async def process_gen_code(message: Message, state: FSMContext):
     user_id = message.from_user.id
-
-    if user_states.get(user_id, {}).get('state') == 'gen_credit_input':
-        try:
-            credits = int(message.text.strip())
-        except ValueError:
-            await message.answer("❌ Please enter a valid number.")
-            return
-
-        code = await generate_activation_code(credits, user_id)
-
-        await message.answer(f"✅ Code Generated:\n\n**{code}**\nCredits: {credits}\n\nSave this code securely!")
-        user_states.pop(user_id, None)
+    
+    try:
+        credits = int(message.text.strip())
+    except ValueError:
+        await message.answer("❌ Please enter a valid number.")
+        return
+        
+    code = await generate_activation_code(credits, user_id)
+    
+    await message.answer(f"✅ Code Generated:\n\n**{code}**\nCredits: {credits}\n\nSave this code securely!")
+    await state.clear()
 
 @router.callback_query(F.data == "check_code_start")
 async def check_code_start(callback: CallbackQuery):
@@ -426,38 +423,34 @@ async def check_code_start(callback: CallbackQuery):
         "Enter the code to check its status:",
         reply_markup=InlineKeyboardBuilder().button(text="Cancel", callback_data="back_to_menu").as_markup()
     )
-    user_states[callback.from_user.id] = {'state': 'check_code_input'}
+    await callback.from_user.set_state(CheckCodeState.waiting_for_code)
     await callback.answer()
 
-@router.message(F.text)
-async def process_check_code(message: Message):
-    user_id = message.from_user.id
-
-    if user_states.get(user_id, {}).get('state') == 'check_code_input':
-        code = message.text.strip()
-        record = await check_code_status(code)
-
-        if not record:
-            await message.answer("❌ Code not found.")
-        elif record.get('used_by'):
-            # Fetch username of user who used it
-            user = await get_user(int(record['used_by']))
-            uname = user['username'] if user else 'Unknown'
-            await message.answer(
-                f"✅ Code Found!\n\n"
-                f"Code: `{code}`\n"
-                f"Credits: {record['credits']}\n"
-                f"Used By: @{uname}\n"
-                f"Used At: {record['used_at'][:19]}"
-            )
-        else:
-            await message.answer(
-                f"✅ Code Found!\n\n"
-                f"Code: `{code}`\n"
-                f"Credits: {record['credits']}\n"
-                f"Status: **Unused**"
-            )
-        user_states.pop(user_id, None)
+@router.message(CheckCodeState.waiting_for_code)
+async def process_check_code(message: Message, state: FSMContext):
+    code = message.text.strip()
+    record = await check_code_status(code)
+    
+    if not record:
+        await message.answer("❌ Code not found.")
+    elif record.get('used_by'):
+        user = await get_user(record['used_by'])
+        uname = user['username'] if user else 'Unknown'
+        await message.answer(
+            f"✅ Code Found!\n\n"
+            f"Code: `{code}`\n"
+            f"Credits: {record['credits']}\n"
+            f"Used By: @{uname}\n"
+            f"Used At: {record.get('used_at', 'N/A')[:19]}"
+        )
+    else:
+        await message.answer(
+            f"✅ Code Found!\n\n"
+            f"Code: `{code}`\n"
+            f"Credits: {record['credits']}\n"
+            f"Status: **Unused**"
+        )
+    await state.clear()
 
 @router.callback_query(F.data == "settings")
 async def settings(callback: CallbackQuery):
@@ -470,57 +463,41 @@ async def settings(callback: CallbackQuery):
     )
     await callback.answer()
 
-# --- Webhook Setup ---
+# --- Startup & Shutdown Logic ---
 
-async def on_startup(dp):
+async def on_startup(bot: Bot):
     await init_db()
-    # Register webhook
-    await dp.webhook.start(bot, WEBHOOK_URL.lstrip('/'))
+    logger.info("Bot started successfully!")
 
-async def on_shutdown(dp):
+async def on_shutdown(bot: Bot):
     await redis_client.close()
-
-if __name__ == "__main__":
-    dp.startup.register(on_startup)
-    dp.shutdown.register(on_shutdown)
-
-    bot = Bot(token=BOT_TOKEN)
-
-    # Use websockets for aiohttp in aiogram
-    from aiohttp import web
-from aiogram.webhook.aiohttp_server import SimpleRequestHandler, setup_application
-
-WEBHOOK_PATH = "/webhook"
-WEBHOOK_URL = os.environ["WEBHOOK_URL"]
-
-app = web.Application()
-SimpleRequestHandler(dispatcher=dp, bot=bot).register(app, path=WEBHOOK_PATH)
-setup_application(app, dp, bot=bot)
-
-
-async def on_startup_app(app):
-    await bot.set_webhook(url=WEBHOOK_URL)
-
-
-async def on_shutdown_app(app):
-    await bot.delete_webhook()
-    await bot.session.close()
-
-
-app.on_startup.append(on_startup_app)
-app.on_shutdown.append(on_shutdown_app)
-
+    logger.info("Bot shut down gracefully.")
 
 async def main():
-    runner = web.AppRunner(app)
-    await runner.setup()
-    site = web.TCPSite(runner, "0.0.0.0", int(os.environ.get("PORT", 10000)))
-    await site.start()
-    try:
-        await asyncio.Event().wait()
-    finally:
-        await runner.cleanup()
-
+    bot = Bot(token=BOT_TOKEN)
+    dp = Dispatcher()
+    
+    # Register handlers
+    dp.include_router(router)
+    
+    # Set up FSM storage
+    dp.storage = RedisStorage(redis_client, key_builder=DefaultKeyBuilder(with_bot_id=True))
+    
+    # Register startup/shutdown events
+    dp.startup.register(on_startup)
+    dp.shutdown.register(on_shutdown)
+    
+    # Start Bot
+    if WEBHOOK_URL:
+        # Webhook mode
+        await bot.delete_webhook(drop_pending_updates=True)
+        await bot.set_webhook(url=WEBHOOK_URL)
+        await dp.start_polling(bot) # Or use webhooks dispatcher if preferred
+    else:
+        # Polling mode
+        await bot.delete_webhook(drop_pending_updates=True)
+        await dp.start_polling(bot)
 
 if __name__ == "__main__":
+    import asyncio
     asyncio.run(main())
