@@ -484,36 +484,40 @@ if __name__ == "__main__":
     bot = Bot(token=BOT_TOKEN)
     
     # Use websockets for aiohttp in aiogram
-    from aiogram.webhook.aiohttp_server import SimpleRequestHandler, setup_application
-    
-    app = SimpleRequestHandler(dispatcher=dp, bot=bot).handle
-    setup_application(app, dp, bot=bot)
-    
     from aiohttp import web
-    
-    async def on_startup_app(app):
-        await bot.set_webhook(url=WEBHOOK_URL)
-        
-    async def on_shutdown_app(app):
-        await bot.delete_webhook()
-        
-    app.on_startup.append(on_startup_app)
-    app.on_shutdown.append(on_shutdown_app)
-    
+from aiogram.webhook.aiohttp_server import SimpleRequestHandler, setup_application
+
+WEBHOOK_PATH = "/webhook"
+WEBHOOK_URL = os.environ["WEBHOOK_URL"]
+
+app = web.Application()
+SimpleRequestHandler(dispatcher=dp, bot=bot).register(app, path=WEBHOOK_PATH)
+setup_application(app, dp, bot=bot)
+
+
+async def on_startup_app(app):
+    await bot.set_webhook(url=WEBHOOK_URL)
+
+
+async def on_shutdown_app(app):
+    await bot.delete_webhook()
+    await bot.session.close()
+
+
+app.on_startup.append(on_startup_app)
+app.on_shutdown.append(on_shutdown_app)
+
+
 async def main():
     runner = web.AppRunner(app)
     await runner.setup()
-    site = web.TCPSite(runner, HOST, PORT)
+    site = web.TCPSite(runner, "0.0.0.0", int(os.environ.get("PORT", 10000)))
     await site.start()
-
     try:
-        while True:
-            await asyncio.sleep(1)
-    except KeyboardInterrupt:
-        pass
+        await asyncio.Event().wait()
     finally:
         await runner.cleanup()
-        await bot.session.close()
+
 
 if __name__ == "__main__":
     asyncio.run(main())
