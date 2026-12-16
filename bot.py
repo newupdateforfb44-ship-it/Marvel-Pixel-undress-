@@ -12,7 +12,7 @@ from aiogram.types import Message, CallbackQuery, InlineKeyboardButton, InlineKe
 from aiogram.utils.keyboard import InlineKeyboardBuilder
 from dotenv import load_dotenv
 import aiohttp
-import aioredis
+import redis.asyncio as aioredis
 
 # Load environment variables
 load_dotenv()
