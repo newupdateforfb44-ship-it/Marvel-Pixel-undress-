@@ -469,12 +469,12 @@ async def settings(callback: CallbackQuery):
 
 # --- Webhook Setup ---
 
-async def on_startup(dp):
+async def on_startup(dispatcher: Dispatcher):
     await init_db()
     await bot.set_webhook(url=WEBHOOK_URL.lstrip('/'))
     logger.info(f"✅ Webhook registered at: {WEBHOOK_URL}")
 
-async def on_shutdown(dp):
+async def on_shutdown(dispatcher: Dispatcher):
     await redis_client.close()
     await bot.delete_webhook()
     logger.info("🛑 Bot disconnected from webhook.")
