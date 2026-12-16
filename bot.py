@@ -497,13 +497,13 @@ if __name__ == "__main__":
     app.on_startup.append(on_startup_app)
     app.on_shutdown.append(on_shutdown_app)
     
+async def main():
     runner = web.AppRunner(app)
     await runner.setup()
     site = web.TCPSite(runner, HOST, PORT)
     await site.start()
-    
+
     try:
-        import asyncio
         while True:
             await asyncio.sleep(1)
     except KeyboardInterrupt:
@@ -511,6 +511,6 @@ if __name__ == "__main__":
     finally:
         await runner.cleanup()
         await bot.session.close()
-        
+
 if __name__ == "__main__":
     asyncio.run(main())
